@@ -36,6 +36,11 @@ SCORE_DEMAND_BASE      = 100  # reviews at or above this → max demand score
 SCRAPER_DEFAULT_DELAY         = 2.5    # base seconds between requests
 SCRAPER_DEFAULT_JITTER        = 1.0    # ± random jitter added to delay
 SCRAPER_PAGE_TIMEOUT_MS       = 30000  # Playwright page.goto() timeout (ms)
+SCRAPER_NETWORKIDLE_TIMEOUT_MS = 10000  # wait_for_load_state("networkidle") timeout (ms)
+SCRAPER_CF_CHALLENGE_POLL_MS  = 1000   # polling interval while waiting for Cloudflare challenge (ms)
+SCRAPER_CF_CHALLENGE_MAX_MS   = 15000  # max time to wait for a Cloudflare challenge to clear (ms)
+SCRAPER_COOKIE_TIMEOUT_MS     = 3000   # cookie-consent button visibility timeout (ms)
+SCRAPER_INITIAL_WAIT_RANGE    = (3.0, 5.0)  # (min, max) seconds to sleep after initial visit
 SCRAPER_FUZZY_MATCH_THRESHOLD = 0.35   # min SequenceMatcher ratio for a valid match
 
 # ---------------------------------------------------------------------------

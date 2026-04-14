@@ -15,6 +15,11 @@ from config import (
     SCRAPER_DEFAULT_JITTER,
     SCRAPER_FUZZY_MATCH_THRESHOLD,
     SCRAPER_PAGE_TIMEOUT_MS,
+    SCRAPER_NETWORKIDLE_TIMEOUT_MS,
+    SCRAPER_CF_CHALLENGE_POLL_MS,
+    SCRAPER_CF_CHALLENGE_MAX_MS,
+    SCRAPER_COOKIE_TIMEOUT_MS,
+    SCRAPER_INITIAL_WAIT_RANGE,
 )
 
 logger = logging.getLogger(__name__)
@@ -253,8 +258,10 @@ class SkroutzScraper:
         # Initial visit to establish session
         self.on_status("Opening Skroutz.gr…")
         self._page.goto("https://www.skroutz.gr", timeout=SCRAPER_PAGE_TIMEOUT_MS)
+        self._wait_for_content_ready("initial visit")
         self._accept_cookies()
-        time.sleep(random.uniform(2.0, 4.0))
+        lo, hi = SCRAPER_INITIAL_WAIT_RANGE
+        time.sleep(random.uniform(lo, hi))
 
     def stop(self) -> None:
         self._stop = True
@@ -282,11 +289,70 @@ class SkroutzScraper:
                 "button:has-text('Αποδοχή'), button:has-text('Accept'), "
                 "[id*='accept'], [class*='accept-all']"
             ).first
-            if btn.is_visible(timeout=3000):
+            if btn.is_visible(timeout=SCRAPER_COOKIE_TIMEOUT_MS):
                 btn.click()
                 time.sleep(0.5)
         except Exception:
             pass
+
+    def _is_cf_challenge(self) -> bool:
+        """Detect whether the current page is a Cloudflare challenge/interstitial."""
+        if self._page is None:
+            return False
+        try:
+            title = self._page.title()
+            if title and any(kw in title.lower() for kw in (
+                "περιμένετε", "just a moment", "please wait", "attention",
+            )):
+                return True
+            # Cloudflare challenge pages include /cdn-cgi/challenge-platform/ scripts
+            cf_marker = self._page.locator("script[src*='challenge-platform']")
+            if cf_marker.count() > 0:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _wait_for_content_ready(self, context: str = "") -> None:
+        """Wait for the real page content after a navigation.
+
+        First waits for ``networkidle``, then checks for a Cloudflare
+        challenge page and polls until it clears or the budget is exhausted.
+        This keeps the scraper reliable on slow connections / aggressive
+        Cloudflare configs while adding no overhead when pages load cleanly.
+        """
+        try:
+            self._page.wait_for_load_state(
+                "networkidle", timeout=SCRAPER_NETWORKIDLE_TIMEOUT_MS,
+            )
+        except Exception:
+            pass  # continue even if networkidle times out
+
+        if not self._is_cf_challenge():
+            return
+
+        logger.info(
+            "Cloudflare challenge detected (%s) — waiting up to %ds",
+            context, SCRAPER_CF_CHALLENGE_MAX_MS // 1000,
+        )
+        self.on_status("Waiting for Cloudflare challenge…")
+        deadline = time.monotonic() + SCRAPER_CF_CHALLENGE_MAX_MS / 1000
+        while time.monotonic() < deadline:
+            time.sleep(SCRAPER_CF_CHALLENGE_POLL_MS / 1000)
+            if not self._is_cf_challenge():
+                logger.info("Cloudflare challenge cleared (%s)", context)
+                # Brief extra pause to let the real page settle
+                try:
+                    self._page.wait_for_load_state(
+                        "networkidle", timeout=SCRAPER_NETWORKIDLE_TIMEOUT_MS,
+                    )
+                except Exception:
+                    pass
+                return
+        logger.warning(
+            "Cloudflare challenge did NOT clear within %ds (%s)",
+            SCRAPER_CF_CHALLENGE_MAX_MS // 1000, context,
+        )
 
     def _wait_and_sleep(self) -> None:
         jitter = random.uniform(-self.delay_jitter / 2, self.delay_jitter / 2)
@@ -314,10 +380,7 @@ class SkroutzScraper:
             test_url = _SEARCH_URL.format(query="aspirin+tablet")
             self.on_status("Running selector health check…")
             self._page.goto(test_url, timeout=SCRAPER_PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-            try:
-                self._page.wait_for_load_state("networkidle", timeout=6000)
-            except Exception:
-                pass
+            self._wait_for_content_ready("health check")
             html = self._page.content()
             soup = BeautifulSoup(html, "html.parser")
             cards = soup.select("li[id^='sku-'], li.sku-item, .cf-item, li[class*='sku']")
@@ -357,10 +420,7 @@ class SkroutzScraper:
 
         try:
             self._page.goto(url, timeout=SCRAPER_PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-            try:
-                self._page.wait_for_load_state("networkidle", timeout=6000)
-            except Exception:
-                pass  # continue if networkidle times out (background polling, etc.)
+            self._wait_for_content_ready(product.name[:40])
 
             current_url = self._page.url
             html = self._page.content()
@@ -382,10 +442,7 @@ class SkroutzScraper:
                 bc_url = _SEARCH_URL.format(query=product.barcode)
                 self.on_status(f"Retrying by barcode: {product.barcode}")
                 self._page.goto(bc_url, timeout=SCRAPER_PAGE_TIMEOUT_MS, wait_until="domcontentloaded")
-                try:
-                    self._page.wait_for_load_state("networkidle", timeout=6000)
-                except Exception:
-                    pass
+                self._wait_for_content_ready(f"barcode {product.barcode}")
                 html2 = self._page.content()
                 bc_result = _parse_search_results(html2, product.barcode)
                 if bc_result and bc_result.found:
